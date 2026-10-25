@@ -19,19 +19,22 @@ _TOKEN = re.compile(
     r"|\s+|.",
     re.DOTALL,
 )
-_UNSPLIT_TASKS = frozenset(("voice_design", "freeform", "podcast"))
+_STYLE_TASKS = frozenset(("voice_design", "freeform"))
 
 
-def split_text(text, task, max_length=50):
+def split_text(text, task, max_length=None):
     """Bound fragments by CJK characters or words, preferring sentence breaks.
 
     Tags, numbers and dotted initials are atomic units. Fragments concatenate to the
     exact input, so short prompts and language-specific punctuation stay intact.
-    Utterance-wide style instructions and multi-speaker dialogue stay together.
+    Style fragments are shorter because later prompts also carry the first
+    fragment's text and audio. Multi-speaker dialogue stays together.
     """
+    if max_length is None:
+        max_length = 24 if task in _STYLE_TASKS else 50
     if max_length < 1:
         raise ValueError("Text fragment length must be positive.")
-    if task in _UNSPLIT_TASKS:
+    if task == "podcast":
         return [text]
     tokens = list(_TOKEN.finditer(text))
     fragments, start = [], 0

@@ -16,7 +16,7 @@ def sampling_inputs(seed=42):
         io.Int.Input("flow_steps", default=10, min=1, max=100, tooltip="Flow solver evaluations per audio chunk. Default 10. More steps increase generation time and may change quality; this does not set audio duration."),
         io.Float.Input("sigma", default=0.25, min=0, max=10, step=0.01, advanced=True, tooltip="Scale of extra flow noise when temperature is above zero. Default 0.25; has no effect at temperature 0."),
         io.Float.Input("temperature", default=0.0, min=0, max=10, step=0.05, tooltip="Extra stochastic noise during flow sampling. At 0, only the initial latent noise is sampled. Higher values change variation and may reduce clarity."),
-        io.Int.Input("max_steps", default=250, min=1, max=10000, tooltip="Maximum audio chunks per text fragment, about 80 ms each: 125 is about 10 seconds. Long clone, ip, basic, emotion and dialect text is split automatically. Voice design, freeform and podcast use one limit for the whole input. The model may stop earlier; this does not set speaking speed or force a duration.", advanced=True),
+        io.Int.Input("max_steps", default=250, min=1, max=10000, tooltip="Maximum audio chunks per text fragment, about 80 ms each: 125 is about 10 seconds. All long single-speaker tasks split automatically; voice design and freeform reuse the first fragment as their voice reference. Podcast uses one limit for the whole script. The model may stop earlier; this does not set speaking speed or force a duration.", advanced=True),
         io.Boolean.Input("trim", default=True, display_name="trim trailing silence", tooltip="Remove trailing quiet audio, retaining a short tail. Does not change speaking speed."),
     ]
 
@@ -55,10 +55,10 @@ class MingGenerate(io.ComfyNode):
                         io.Audio.Input("reference_audio", tooltip="Recording of the voice to clone. Supply the exact spoken transcript below. Longer references increase encoding and prefill work."), io.String.Input("reference_text", multiline=True, tooltip="Transcript of reference_audio, not the new speech. Type it manually or convert this widget to an input and connect Whisper's transcript."),
                         io.Combo.Input("language", options=list(prompts.LANGUAGES), tooltip="Language of the new speech. The reference can be in a different supported language."),
                     ]),
-                    io.DynamicCombo.Option("voice_design", [io.String.Input("style", multiline=True, tooltip="Describe the voice to create, such as age, accent and vocal character. No reference recording is needed.")]),
+                    io.DynamicCombo.Option("voice_design", [io.String.Input("style", multiline=True, tooltip="Describe the voice to create, such as age, accent and vocal character. No reference recording is needed. Long text reuses the first generated fragment's voice for later fragments.")]),
                     io.DynamicCombo.Option("ip", [io.String.Input("voice", default="US_James", tooltip="Official built-in voice name, such as US_James. Use a name supported by the checkpoint.")]),
                     io.DynamicCombo.Option("freeform", [
-                        io.String.Input("instruction", multiline=True, tooltip="Natural-language direction for voice or delivery. Optional reference audio supplies speaker identity."), io.Audio.Input("reference_audio", optional=True, tooltip="Optional recording for speaker identity. This task uses a speaker embedding and needs no transcript."),
+                        io.String.Input("instruction", multiline=True, tooltip="Natural-language direction for voice or delivery. Optional reference audio supplies speaker identity. Long text reuses the first generated fragment's speech for later fragments."), io.Audio.Input("reference_audio", optional=True, tooltip="Optional recording for speaker identity. This task uses a speaker embedding and needs no transcript."),
                     ]),
                     io.DynamicCombo.Option("basic", [
                         io.Audio.Input("reference_audio", tooltip="Recording for speaker identity. Basic attributes use a speaker embedding and need no transcript."),

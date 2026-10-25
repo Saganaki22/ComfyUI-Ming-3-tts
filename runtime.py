@@ -42,14 +42,14 @@ def speaker_embeddings(references, campplus):
     return torch.cat(embeddings)
 
 
-def reference_waveform(references, sample_rate, align, tiny):
+def reference_waveform(references, sample_rate, align, tiny, *, pad_left=False):
     waves = []
     for reference in references:
         wave, sr = mono_audio(reference["audio"])
         waves.append(AF.resample(wave, sr, sample_rate) if sr != sample_rate else wave)
     waveform = torch.cat(waves, dim=-1)
     pad = -waveform.shape[-1] % align
-    return F.pad(waveform, (0, pad) if tiny else (pad, 0))
+    return F.pad(waveform, (pad, 0) if pad_left or not tiny else (0, pad))
 
 
 def trim_silence(waveform, sample_rate):
@@ -61,6 +61,33 @@ def trim_silence(waveform, sample_rate):
     active = torch.nonzero(scores > 1e-3).flatten()
     end = (int(active[-1]) + 1) * frame + tail if active.numel() else tail
     return waveform[..., :min(end, usable)]
+
+
+def generated_reference(waveform, sample_rate, text):
+    """Keep speech through its last active 10 ms frame, without a silent tail."""
+    frame = max(1, int(sample_rate * 0.01))
+    scores = F.pad(waveform.abs(), (0, -waveform.shape[-1] % frame))
+    scores = scores.unfold(-1, frame, frame).mean(dim=-1).flatten()
+    active = torch.nonzero(scores > 1e-3).flatten()
+    if not active.numel():
+        raise RuntimeError("Ming's first style fragment contains no audible speech to reuse as a voice reference. Try another seed or voice description.")
+    end = min(waveform.shape[-1], (int(active[-1]) + 1) * frame)
+    speech = waveform[..., :end].detach().float().cpu().contiguous()
+    return {"audio": {"waveform": speech.unsqueeze(0), "sample_rate": sample_rate}, "text": text}
+
+
+def _encode_reference(bundle, references, *, pad_left=False):
+    config = bundle.config
+    audio_config = config["audio_config"] if bundle.tiny else config["audio_tokenizer_config"]
+    patch_size = config["tts_config"]["patch_size"] if bundle.tiny else config["ditar_config"]["patch_size"]
+    align = audio_config["enc_kwargs"]["hop_size"] * max(1, audio_config["patch_size"]) * patch_size
+    waveform = reference_waveform(references, audio_config["sample_rate"], align, bundle.tiny, pad_left=pad_left)
+    waveform = waveform.to(device=bundle.patcher.load_device, dtype=bundle.dtype)
+    options = bundle.patcher.model_options.get("transformer_options", {})
+    latent = bundle.patcher.model.audio.encoder(waveform, options)
+    grouped = latent.reshape(-1, patch_size, audio_config["enc_kwargs"]["latent_dim"])
+    hidden = bundle.patcher.model.linear_proj_audio(grouped, options)
+    return latent, hidden.reshape(1, -1, config["llm_config"]["hidden_size"])
 
 
 def _decode_fragment(bundle, text, task, values, speaker_count, speakers, prompt_latent, prompt_hidden, reference_text,
@@ -132,7 +159,6 @@ def synthesize(bundle, text, task, values, seed=42, cfg=2.0, flow_steps=10, sigm
         raise ValueError("Enter text to synthesize.")
     mm.load_models_gpu([bundle.patcher])
     started = time.perf_counter()
-    model = bundle.patcher.model
     device, dtype = bundle.patcher.load_device, bundle.dtype
     if bundle.tiny:
         if chunk_kda is not None and device.type == "cuda":
@@ -143,9 +169,6 @@ def synthesize(bundle, text, task, values, seed=42, cfg=2.0, flow_steps=10, sigm
     config = bundle.config
     audio_config = config["audio_config"] if bundle.tiny else config["audio_tokenizer_config"]
     sample_rate = audio_config["sample_rate"]
-    patch_size = config["tts_config"]["patch_size"] if bundle.tiny else config["ditar_config"]["patch_size"]
-    latent_dim = audio_config["enc_kwargs"]["latent_dim"]
-    options = bundle.patcher.model_options.get("transformer_options", {})
     uses_prompt = task in ("clone", "podcast")
     real_speaker = bool(references)
     speakers = speaker_embeddings(references, bundle.campplus) if real_speaker else None
@@ -164,27 +187,31 @@ def synthesize(bundle, text, task, values, seed=42, cfg=2.0, flow_steps=10, sigm
                     raise ValueError("Voice cloning needs reference audio and its transcript.")
                 if any(not ref["text"].strip() for ref in references):
                     raise ValueError("Add the spoken transcript for each reference audio.")
-                align = audio_config["enc_kwargs"]["hop_size"] * max(1, audio_config["patch_size"]) * patch_size
-                waveform = reference_waveform(references, sample_rate, align, bundle.tiny).to(device=device, dtype=dtype)
-                prompt_latent = model.audio.encoder(waveform, options)
-                grouped = prompt_latent.reshape(-1, patch_size, latent_dim)
-                prompt_hidden = model.linear_proj_audio(grouped, options).reshape(1, -1, config["llm_config"]["hidden_size"])
+                prompt_latent, prompt_hidden = _encode_reference(bundle, references)
                 reference_text = references[0]["text"]
             if task == "podcast":
                 text, reference_text = podcast_text(text, references)
             fragments = split_text(text, task)
+            reference_first = task in ("voice_design", "freeform") and len(fragments) > 1
+            speaker_count = len(references)
             pieces = []
             label = "Ming Tiny decode" if bundle.tiny else "Ming 0.5B decode"
             for index, fragment in enumerate(fragments, 1):
                 mm.throw_exception_if_processing_interrupted()
                 fragment_label = f"{label} [{index}/{len(fragments)}]" if len(fragments) > 1 else label
                 waveform = _decode_fragment(
-                    bundle, fragment, task, values, len(references), speakers, prompt_latent, prompt_hidden, reference_text,
+                    bundle, fragment, task, values, speaker_count, speakers, prompt_latent, prompt_hidden, reference_text,
                     cfg, flow_steps, sigma, temperature, max_steps, fragment_label,
                 )
                 if not torch.isfinite(waveform).all():
                     raise FloatingPointError("Ming produced non-finite audio. Check the model weights and compute dtype.")
                 pieces.append(trim_silence(waveform, sample_rate) if trim else waveform)
+                if reference_first and index == 1:
+                    first_reference = generated_reference(waveform, sample_rate, fragment)
+                    speakers = speaker_embeddings([first_reference], bundle.campplus)
+                    # Pad before speech so the prompt history cannot end in alignment silence.
+                    prompt_latent, prompt_hidden = _encode_reference(bundle, [first_reference], pad_left=True)
+                    reference_text, speaker_count = fragment, 1
             waveform = torch.cat(pieces, dim=-1) if len(pieces) > 1 else pieces[0]
     elapsed = time.perf_counter() - started
     duration = waveform.shape[-1] / sample_rate

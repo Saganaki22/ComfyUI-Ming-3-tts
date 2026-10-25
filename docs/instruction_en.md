@@ -259,6 +259,8 @@ These 62 base voices provide 429 selectable variants. Descriptions below use the
 
 ## <a id="voice-design"></a>Voice design
 
+In this node, long voice-design and freeform text is split automatically. Later fragments reuse the first fragment's speech and transcript as their voice reference, with its trailing silence excluded. `max_steps` applies to each fragment.
+
 Three description styles are accepted: structured attribute lists, free-form natural language, and role-play prompts. The descriptions below are in English; the original Chinese instructions and synthesis texts are preserved as model inputs.
 
 | Description | Instruction (original model input) | Text to synthesize (original model input) |
