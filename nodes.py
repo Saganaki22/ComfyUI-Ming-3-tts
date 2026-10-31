@@ -16,7 +16,7 @@ def sampling_inputs(seed=42):
         io.Int.Input("flow_steps", default=10, min=1, max=100, tooltip="Flow solver evaluations per audio chunk. Default 10. More steps increase generation time and may change quality; this does not set audio duration."),
         io.Float.Input("sigma", default=0.25, min=0, max=10, step=0.01, advanced=True, tooltip="Scale of extra flow noise when temperature is above zero. Default 0.25; has no effect at temperature 0."),
         io.Float.Input("temperature", default=0.0, min=0, max=10, step=0.05, tooltip="Extra stochastic noise during flow sampling. At 0, only the initial latent noise is sampled. Higher values change variation and may reduce clarity."),
-        io.Int.Input("max_steps", default=250, min=1, max=10000, tooltip="Maximum audio chunks per text fragment, about 80 ms each: 125 is about 10 seconds. All long single-speaker tasks split automatically; voice design and freeform reuse the first fragment as their voice reference. Podcast uses one limit for the whole script. The model may stop earlier; this does not set speaking speed or force a duration.", advanced=True),
+        io.Int.Input("max_steps", default=250, min=1, max=10000, tooltip="Maximum audio chunks per text fragment, about 80 ms each: 125 is about 10 seconds. Long text splits automatically; voice design and freeform reuse the first fragment as their voice reference. Podcast per_turn applies the limit to each fragment; native applies it to the whole script. This does not set speaking speed or force a duration.", advanced=True),
         io.Boolean.Input("trim", default=True, display_name="trim trailing silence", tooltip="Remove trailing quiet audio, retaining a short tail. Does not change speaking speed."),
     ]
 
@@ -97,7 +97,7 @@ class MingReferenceSpeaker(io.ComfyNode):
                 io.String.Input("text", multiline=True, tooltip="Transcript of this speaker's reference recording. Type it or connect Whisper's transcript; this is not the podcast dialogue."),
             ],
             outputs=[MingSpeaker.Output()],
-            description="A named reference and its spoken transcript for native Tiny dialogue.",
+            description="A named reference and its spoken transcript for Tiny podcast generation.",
         )
 
     @classmethod
@@ -117,19 +117,23 @@ class MingPodcast(io.ComfyNode):
                     MingSpeaker.Input("speaker", tooltip="Connect a Ming TTS Podcast Speaker containing its name, recording and transcript."), prefix="speaker", min=2, max=100,
                 ), tooltip="Speaker references in conditioning order. Connect at least two and use their exact names in the dialogue script."),
                 *sampling_inputs(),
+                io.Combo.Input("generation_mode", options=["per_turn", "native"], default="per_turn", optional=True,
+                               tooltip="per_turn generates each turn with only its assigned speaker's reference, then joins the audio. native generates the whole dialogue at once and lets the model follow speaker labels; it can drift to the wrong voice. Per-turn generation resets context at each turn and can change conversational pacing."),
             ], outputs=[io.Audio.Output()],
-            description="One native multi-speaker generation with Ming Tiny. Speaker order controls the reference transcript and audio continuation.",
+            description="Generate podcast turns with their assigned reference voices. Per-turn mode isolates each speaker; native mode uses one model-controlled multi-speaker continuation.",
         )
 
     @classmethod
-    def execute(cls, model, text, speakers, **sampling):
+    def execute(cls, model, text, speakers, generation_mode="per_turn", **sampling):
         references = [speakers[key] for key in sorted(speakers, key=lambda name: int(name.removeprefix("speaker"))) if speakers[key] is not None]
         if len(references) < 2:
             raise ValueError("Connect at least two podcast speakers.")
         names = [ref["name"] for ref in references]
         if len(names) != len(set(names)):
             raise ValueError("Give each podcast speaker a different name.")
-        return io.NodeOutput(runtime.synthesize(model, text, "podcast", {}, references=references, **sampling))
+        if generation_mode not in ("per_turn", "native"):
+            raise ValueError("Podcast generation_mode must be per_turn or native.")
+        return io.NodeOutput(runtime.synthesize(model, text, "podcast", {"generation_mode": generation_mode}, references=references, **sampling))
 
 
 class MingExtension(ComfyExtension):

@@ -14,7 +14,7 @@ from tqdm import tqdm
 import comfy.model_management as mm
 import comfy.utils
 
-from .prompts import build_prompt, podcast_text
+from .prompts import build_prompt, podcast_text, podcast_turns
 from .tiny import chunk_kda
 from .text_segment import split_text
 
@@ -157,6 +157,13 @@ def synthesize(bundle, text, task, values, seed=42, cfg=2.0, flow_steps=10, sigm
         raise ValueError("Ming Podcast requires the Tiny model; 0.5B has no native dialogue task.")
     if not text.strip():
         raise ValueError("Enter text to synthesize.")
+    if task == "podcast" and values.get("generation_mode", "native") not in ("native", "per_turn"):
+        raise ValueError("Podcast generation_mode must be per_turn or native.")
+    per_turn = task == "podcast" and values.get("generation_mode", "native") == "per_turn"
+    turn_jobs = None
+    if per_turn:
+        turn_jobs = [(index, fragment) for index, content in podcast_turns(text, references)
+                     for fragment in split_text(content, "clone")]
     mm.load_models_gpu([bundle.patcher])
     started = time.perf_counter()
     device, dtype = bundle.patcher.load_device, bundle.dtype
@@ -187,20 +194,34 @@ def synthesize(bundle, text, task, values, seed=42, cfg=2.0, flow_steps=10, sigm
                     raise ValueError("Voice cloning needs reference audio and its transcript.")
                 if any(not ref["text"].strip() for ref in references):
                     raise ValueError("Add the spoken transcript for each reference audio.")
-                prompt_latent, prompt_hidden = _encode_reference(bundle, references)
+                if not per_turn:
+                    prompt_latent, prompt_hidden = _encode_reference(bundle, references)
                 reference_text = references[0]["text"]
-            if task == "podcast":
+            if task == "podcast" and not per_turn:
                 text, reference_text = podcast_text(text, references)
-            fragments = split_text(text, task)
+            fragments = [fragment for _, fragment in turn_jobs] if per_turn else split_text(text, task)
             reference_first = task in ("voice_design", "freeform") and len(fragments) > 1
             speaker_count = len(references)
+            reference_cache = {}
             pieces = []
             label = "Ming Tiny decode" if bundle.tiny else "Ming 0.5B decode"
             for index, fragment in enumerate(fragments, 1):
                 mm.throw_exception_if_processing_interrupted()
                 fragment_label = f"{label} [{index}/{len(fragments)}]" if len(fragments) > 1 else label
+                decode_task, decode_values = task, values
+                active_speakers, active_count = speakers, speaker_count
+                if per_turn:
+                    speaker_index = turn_jobs[index - 1][0]
+                    reference = references[speaker_index]
+                    if speaker_index not in reference_cache:
+                        reference_cache[speaker_index] = _encode_reference(bundle, [reference])
+                    prompt_latent, prompt_hidden = reference_cache[speaker_index]
+                    reference_text = reference["text"]
+                    active_speakers, active_count = speakers[speaker_index:speaker_index + 1], 1
+                    decode_task, decode_values = "clone", {"language": None}
+                    fragment_label = f"{label} {reference['name']} [{index}/{len(fragments)}]"
                 waveform = _decode_fragment(
-                    bundle, fragment, task, values, speaker_count, speakers, prompt_latent, prompt_hidden, reference_text,
+                    bundle, fragment, decode_task, decode_values, active_count, active_speakers, prompt_latent, prompt_hidden, reference_text,
                     cfg, flow_steps, sigma, temperature, max_steps, fragment_label,
                 )
                 if not torch.isfinite(waveform).all():

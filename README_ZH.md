@@ -151,7 +151,7 @@ New-Item -ItemType Junction -Path '.\models\checkpoints\Ming-3.0-tts-tiny-9b-int
 | Ming TTS Load Model | 加载原始或 INT8 模型，选择计算精度、设备和下载开关。 |
 | Ming TTS Generate | 通过任务下拉菜单切换单人语音生成模式。 |
 | Ming TTS Podcast Speaker | 定义一个说话人的名称、参考录音和转录。 |
-| Ming TTS Podcast (Tiny 9B) | 原生多说话人对话，使用可增长的说话人输入。 |
+| Ming TTS Podcast (Tiny 9B) | 支持逐轮和原生多人对话模式，使用可增长的说话人输入。 |
 | Ming TTS Whisper Transcribe | 将参考录音转成文本，用于克隆或多人对话。 |
 
 | Generate 任务 | 参考输入 | 参数与含义 |
@@ -212,7 +212,9 @@ Bob: Thanks, Alice. What are we discussing today?
 Alice: How to make a clear reference recording.
 ```
 
-必须使用 Tiny 模型。可通过增长输入插槽增加说话人；较长对话达到输出上限时，请增加 `max_steps`。
+必须使用 Tiny 模型。默认 `generation_mode=per_turn`，逐轮仅使用该行指定说话人的参考，同一说话人复用已编码的参考。较长的单轮文本会分段，每段独立使用 `max_steps` 上限。每轮重置上下文，因此对话节奏可能与原生模式不同。
+
+`generation_mode=native` 保留一次生成完整多人对话的原生模式，`max_steps` 限制整个脚本。该模式可能忽略说话人切换；若声音分配错误，请使用 `per_turn`。两种模式的声音相似度仍受参考录音质量影响。
 
 ### 副语言标签
 
@@ -229,12 +231,12 @@ Alice: How to make a clear reference recording.
 | `flow_steps` | 10 | 每个音频块的 flow 求解步骤。 |
 | `temperature` | 0.0 | 额外随机 flow 噪声，0 时关闭。 |
 | `sigma` | 0.25 | temperature 大于 0 时的额外噪声缩放。 |
-| `max_steps` | 250 | 每个文本片段的音频块上限，约 20 秒；podcast 为整个脚本的上限。 |
+| `max_steps` | 250 | 每个文本片段的音频块上限，约 20 秒；native podcast 为整个脚本的上限。 |
 | `trim` | true | 裁剪结尾静音，不改变语速。 |
 
 一次解码迭代约生成 80 ms 音频，125 个块约为 10 秒。`max_steps` 只设置上限，不能强制精确时长，也不能把已经完成的句子拉长或减速。若要明确控制语速，请使用 `basic` 的 speed。
 
-较长的单说话人文本会优先按句子或分句边界拆分，每段不超过 50 个中日韩字符或单词。voice_design 和 freeform 每段最多 24 个字符或单词，将第一段去除结尾静音后的语音作为后续片段的声音参考。副语言标签保持完整，每段独立使用 `max_steps` 上限并按设置裁剪结尾静音，然后拼接音频。podcast 保持完整，不拆分。
+较长的单说话人文本会优先按句子或分句边界拆分，每段不超过 50 个中日韩字符或单词。voice_design 和 freeform 每段最多 24 个字符或单词，将第一段去除结尾静音后的语音作为后续片段的声音参考。副语言标签保持完整，每段独立使用 `max_steps` 上限并按设置裁剪结尾静音，然后拼接音频。native podcast 保持完整，不拆分。
 
 终端显示保留的进度条、耗时和每秒生成块数；拆分文本时还会显示片段编号。结束时报告音频时长、生成耗时和 RTF；RTF 小于 1 表示快于实时，生成耗时不包括模型加载。
 

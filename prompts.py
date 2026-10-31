@@ -67,9 +67,10 @@ def build_prompt(tokenizer, config, task, text, values, speaker_count, latent_to
     return ids, positions
 
 
-def podcast_text(text, references):
+def podcast_turns(text, references):
+    """Resolve script labels to reference indices in their original turn order."""
     mapping = {reference["name"]: i for i, reference in enumerate(references, 1)}
-    lines = []
+    turns = []
     for line in text.splitlines():
         if not line.strip():
             continue
@@ -82,6 +83,15 @@ def podcast_text(text, references):
             index = int(name.split("_")[1])
         if index is None or not 1 <= index <= len(references):
             raise ValueError(f"Podcast speaker has no reference: {name}")
-        lines.append(f" speaker_{index}:{content}\n")
+        if not content.strip():
+            raise ValueError("Podcast turns must contain speech text.")
+        turns.append((index - 1, content))
+    if not turns:
+        raise ValueError("Enter podcast dialogue with one speaker turn per line.")
+    return turns
+
+
+def podcast_text(text, references):
+    lines = [f" speaker_{index + 1}:{content}\n" for index, content in podcast_turns(text, references)]
     transcript = "".join(f" speaker_{i}:{ref['text'].strip()}\n" for i, ref in enumerate(references, 1))
     return "".join(lines), transcript
